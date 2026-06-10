@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Split Expense App</title>
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f4f6fb; min-height: 100vh; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #f1f1f1; }
+    ::-webkit-scrollbar-thumb { background: #bbb; border-radius: 3px; }
+    input, select, button { outline: none; }
+    table { border-collapse: collapse; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useCallback } = React;
+
+    // ── Constants ──────────────────────────────────────────────────────────
+    const EXPENSE_TYPES = [
+      { key: 'Food',          emoji: '🍽️' },
+      { key: 'Transport',     emoji: '🚗' },
+      { key: 'Rent',          emoji: '🏠' },
+      { key: 'Utilities',     emoji: '💡' },
+      { key: 'Entertainment', emoji: '🎬' },
+      { key: 'Shopping',      emoji: '🛒' },
+      { key: 'Medical',       emoji: '💊' },
+      { key: 'Groceries',     emoji: '🥦' },
+      { key: 'Other',         emoji: '📝' },
+    ];
+    const TYPE_MAP = Object.fromEntries(EXPENSE_TYPES.map(t => [t.key, t]));
+
+    const MONTHS = ['January','February','March','April','May','June',
+                    'July','August','September','October','November','December'];
+
+    const fmt = (n) => '₹' + parseFloat(n || 0).toFixed(2);
+    const today = () => new Date().toISOString().split('T')[0];
+    const uid   = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+    const COLORS = ['#6c63ff','#e91e8c','#00bcd4','#ff9800','#4caf50','#f44336','#9c27b0','#3f51b5'];
+    const memberColor = (idx) => COLORS[idx % COLORS.length];
+    const memberInitial = (name) => (name || '?')[0].toUpperCase();
+
+    // ── Local-storage helpers ──────────────────────────────────────────────
+    const load  = (key, def) => { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : def; } catch { return def; } };
+    const save  = (key, val) => { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} };
+
+    // ── Shared UI ──────────────────────────────────────────────────────────
+    const Card = ({ children, style }) => (
+      <div style={{ background: '#fff', borderRadius: 14, boxShadow: '0 2px 14px rgba(0,0,0,0.07)', padding: 22, ...style }}>
+        {children}
+      </div>
+    );
+
+    const Btn = ({ onClick, children, variant='primary', style, disabled }) => {
+      const base = { padding: '10px 20px', border: 'none', borderRadius: 9, cursor: disabled ? 'not-allowed' : 'pointer', fontSize: 14, fontWeight: 600, transition: 'all .15s', opacity: disabled ? 0.5 : 1, ...style };
+      const variants = {
+        primary: { background: 'linear-gradient(135deg,#6c63ff,#a855f7)', color: '#fff' },
+        danger:  { background: '#fff0f0', color: '#e74c3c' },
+        ghost:   { background: '#f0f2ff', color: '#6c63ff' },
+      };
+      return <button onClick={disabled ? undefined : onClick} style={{ ...base, ...variants[variant] }}>{children}</button>;
+    };
+
+    const Badge = ({ children, color }) => (
+      <span style={{ display: 'inline-block', padding: '3px 10px', borderRadius: 20, fontSize: 12, fontWeight: 600, background: color + '20', color }}>{children}</span>
+    );
+
+    const Alert = ({ msg, type='success' }) => msg ? (
+      <div style={{ padding: '12px 16px', borderRadius: 9, marginBottom: 16, fontWeight: 500, fontSize: 14,
+        background: type === 'success' ? '#eafaf1' : '#fff3cd',
+        color: type === 'success' ? '#1e8449' : '#856404',
+        border: `1px solid ${type === 'success' ? '#a9dfbf' : '#ffc107'}` }}>
+        {type === 'success' ? '✅ ' : '⚠️ '}{msg}
+      </div>
+    ) : null;
+
+    const EmptyState = ({ icon, text }) => (
+      <div style={{ textAlign: 'center', padding: '48px 20px', color: '#aaa' }}>
+        <div style={{ fontSize: 48, marginBottom: 12 }}>{icon}</div>
+        <div style={{ fontSize: 15 }}>{text}</div>
+      </div>
+    );
+
+    // ── Avatar ─────────────────────────────────────────────────────────────
+    const Avatar = ({ name, color, size=36 }) => (
+      <div style={{ width: size, height: size, borderRadius: '50%', background: color, color: '#fff',
+        display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700,
+        fontSize: size * 0.4, flexShrink: 0 }}>
+        {memberInitial(name)}
+      </div>
+    );
+
+    // ── Main App ───────────────────────────────────────────────────────────
+    function App() {
+      const [tab, setTab]       = useState('dashboard');
+      const [members, setMembers] = useState(() => load('sea_members', []));
+      const [expenses, setExpenses] = useState(() => load('sea_expenses', []));
+      const [selMonth, setSelMonth] = useState(new Date().getMonth());
+      const [selYear,  setSelYear]  = useState(new Date().getFullYear());
+
+      useEffect(() => save('sea_members',  members),  [members]);
+      useEffect(() => save('sea_expenses', expenses), [expenses]);
+
+      const addMember    = useCallback((name) => setMembers(p => [...p, { id: uid(), name: name.trim() }]), []);
+      const removeMember = useCallback((id)   => setMembers(p => p.filter(m => m.id !== id)), []);
+      const addExpense   = useCallback((exp)  => setExpenses(p => [...p, { ...exp, id: uid() }]), []);
+      const delExpense   = useCallback((id)   => setExpenses(p => p.filter(e => e.id !== id)), []);
+
+      const monthExpenses = useMemo(() =>
+        expenses.filter(e => {
+          const d = new Date(e.date + 'T00:00:00');
+          return d.getMonth() === selMonth && d.getFullYear() === selYear;
+        }).sort((a, b) => a.date.localeCompare(b.date)),
+        [expenses, selMonth, selYear]
+      );
+
+      // Per-member totals
+      const summary = useMemo(() => {
+        const s = {};
+        members.forEach(m => {
+          s[m.id] = { paid: 0, owed: 0, byType: {} };
+          EXPENSE_TYPES.forEach(t => { s[m.id].byType[t.key] = 0; });
+        });
+        monthExpenses.forEach(e => {
+          const share = e.amount / e.splitAmong.length;
+          if (s[e.paidBy]) s[e.paidBy].paid += e.amount;
+          e.splitAmong.forEach(mid => {
+            if (s[mid]) {
+              s[mid].owed += share;
+              s[mid].byType[e.type] = (s[mid].byType[e.type] || 0) + share;
+            }
+          });
+        });
+        return s;
+      }, [monthExpenses, members]);
+
+      // Settlement
+      const settlements = useMemo(() => {
+        const balances = members.map((m, i) => ({
+          id: m.id, name: m.name, color: memberColor(i),
+          balance: (summary[m.id]?.paid || 0) - (summary[m.id]?.owed || 0)
+        }));
+        const debtors   = balances.filter(b => b.balance < -0.01).map(x => ({ ...x })).sort((a,b) => a.balance - b.balance);
+        const creditors = balances.filter(b => b.balance >  0.01).map(x => ({ ...x })).sort((a,b) => b.balance - a.balance);
+        const txns = [];
+        let i = 0, j = 0;
+        while (i < debtors.length && j < creditors.length) {
+          const amt = Math.min(-debtors[i].balance, creditors[j].balance);
+          if (amt > 0.01) txns.push({ from: debtors[i], to: creditors[j], amount: amt });
+          debtors[i].balance   += amt;
+          creditors[j].balance -= amt;
+          if (Math.abs(debtors[i].balance)   < 0.01) i++;
+          if (Math.abs(creditors[j].balance)  < 0.01) j++;
+        }
+        return { balances, transactions: txns };
+      }, [summary, members]);
+
+      const TABS = [
+        { key: 'dashboard', label: 'Dashboard',  icon: '📊' },
+        { key: 'add',       label: 'Add Expense', icon: '➕' },
+        { key: 'members',   label: 'Members',     icon: '👥' },
+        { key: 'report',    label: 'Monthly Report', icon: '📈' },
+      ];
+
+      return (
+        <div style={{ display: 'flex', minHeight: '100vh' }}>
+          {/* Sidebar */}
+          <nav style={{ width: 230, background: '#1a1a2e', color: '#fff', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+            <div style={{ padding: '28px 20px 20px' }}>
+              <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.5 }}>💰 SplitEase</div>
+              <div style={{ fontSize: 12, color: '#888', marginTop: 4 }}>{members.length} members</div>
+            </div>
+            <div style={{ flex: 1, padding: '0 10px' }}>
+              {TABS.map(t => (
+                <button key={t.key} onClick={() => setTab(t.key)}
+                  style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 10, padding: '12px 14px',
+                    borderRadius: 10, border: 'none', cursor: 'pointer', marginBottom: 4, fontSize: 14,
+                    fontWeight: tab === t.key ? 700 : 500, textAlign: 'left',
+                    background: tab === t.key ? 'linear-gradient(135deg,#6c63ff,#a855f7)' : 'transparent',
+                    color: tab === t.key ? '#fff' : '#aaa', transition: 'all .15s' }}>
+                  <span>{t.icon}</span> {t.label}
+                </button>
+              ))}
+            </div>
+            <div style={{ padding: 16, fontSize: 11, color: '#555', borderTop: '1px solid #2a2a4a', marginTop: 8 }}>
+              Data saved locally in browser
+            </div>
+          </nav>
+
+          {/* Content */}
+          <main style={{ flex: 1, padding: 28, overflowY: 'auto', maxHeight: '100vh' }}>
+            {tab === 'members'   && <MembersTab   members={members} onAdd={addMember} onRemove={removeMember} expenses={expenses} />}
+            {tab === 'add'       && <AddExpenseTab members={members} onAdd={addExpense} />}
+            {tab === 'dashboard' && <DashboardTab  expenses={expenses} members={members} onDelete={delExpense} selMonth={selMonth} selYear={selYear} setSelMonth={setSelMonth} setSelYear={setSelYear} summary={summary} settlements={settlements} monthExpenses={monthExpenses} />}
+            {tab === 'report'    && <ReportTab     members={members} monthExpenses={monthExpenses} summary={summary} settlements={settlements} selMonth={selMonth} selYear={selYear} setSelMonth={setSelMonth} setSelYear={setSelYear} />}
+          </main>
+        </div>
+      );
+    }
+
+    // ── Members Tab ────────────────────────────────────────────────────────
+    function MembersTab({ members, onAdd, onRemove, expenses }) {
+      const [name, setName] = useState('');
+      const [alert, setAlert] = useState('');
+
+      const handleAdd = () => {
+        if (!name.trim()) return;
+        if (members.find(m => m.name.toLowerCase() === name.trim().toLowerCase())) {
+          return setAlert('Member already exists.');
+        }
+        onAdd(name);
+        setName('');
+        setAlert('');
+      };
+
+      return (
+        <div>
+          <h2 style={{ fontSize: 22, fontWeight: 800, marginBottom: 20 }}>👥 Members</h2>
+          <Alert msg={alert} type="warn" />
+
+          <Card style={{ marginBottom: 20, maxWidth: 480 }}>
+            <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 14 }}>Add New Member</h3>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <input value={name} onChange={e => setName(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && handleAdd()}
+                placeholder="Enter name…"
+                style={{ flex: 1, padding: '10px 14px', borderRadius: 9, border: '1.5px solid #e0e0e0', fontSize: 15 }} />
+              <Btn onClick={handleAdd}>Add</Btn>
+            </div>
+          </Card>
+
+          {members.length === 0 ? (
+            <EmptyState icon="👤" text="No members yet. Add some to get started!" />
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 14 }}>
+              {members.map((m, i) => {
+                const expCount = expenses.filter(e => e.paidBy === m.id || e.splitAmong.includes(m.id)).length;
+                return (
+                  <Card key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 14, padding: 16 }}>
+                    <Avatar name={m.name} color={memberColor(i)} size={44} />
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontWeight: 700, fontSize: 15 }}>{m.name}</div>
+                      <div style={{ fontSize: 12, color: '#999', marginTop: 2 }}>{expCount} expense{expCount !== 1 ? 's' : ''}</div>
+                    </div>
+                    <button onClick={() => onRemove(m.id)}
+                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#e74c3c', fontSize: 20, padding: '4px 6px', borderRadius: 6, lineHeight: 1 }}>
+                      ×
+                    </button>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // ── Add Expense Tab ────────────────────────────────────────────────────
+    function AddExpenseTab({ members, onAdd }) {
+      const blank = { date: today(), type: 'Food', description: '', amount: '', paidBy: '', splitAmong: [] };
+      const [form, setForm]   = useState(blank);
+      const [alert, setAlert] = useState('');
+
+      useEffect(() => {
+        if (members.length > 0)
+          setForm(f => ({ ...f, paidBy: f.paidBy || members[0].id, splitAmong: f.splitAmong.length ? f.splitAmong : members.map(m => m.id) }));
+      }, [members]);
+
+      const toggle = (id) => setForm(f => ({
+        ...f, splitAmong: f.splitAmong.includes(id) ? f.splitAmong.filter(x => x !== id) : [...f.splitAmong, id]
+      }));
+
+      const handleSubmit = () => {
+        if (!form.date) return setAlert('Please select a date.');
+        if (!form.amount || isNaN(parseFloat(form.amount)) || parseFloat(form.amount) <= 0) return setAlert('Enter a valid amount.');
+        if (!form.paidBy) return setAlert('Select who paid.');
+        if (form.splitAmong.length === 0) return setAlert('Select at least one member to split among.');
+        onAdd({ ...form, amount: parseFloat(form.amount) });
+        setAlert('✅ Expense added!');
+        setForm({ ...blank, paidBy: members[0]?.id || '', splitAmong: members.map(m => m.id) });
+        setTimeout(() => setAlert(''), 3000);
+      };
+
+      if (members.length === 0)
+        return <EmptyState icon="⚠️" text="Add members first before adding expenses." />;
+
+      const perPerson = form.amount && form.splitAmong.length ? (parseFloat(form.amount) / form.splitAmong.length).toFixed(2) : null;
+
+      return (
+        <div>
+          <h2 style={{ fontSize: 22, fontWeight: 800, marginBottom: 20 }}>➕ Add Expense</h2>
+          <Card style={{ maxWidth: 600 }}>
+            {alert && <div style={{ padding: '12px 14px', borderRadius: 9, marginBottom: 16, fontSize: 14, fontWeight: 500,
+              background: alert.startsWith('✅') ? '#eafaf1' : '#fff3cd', color: alert.startsWith('✅') ? '#1e8449' : '#856404',
+              border: `1px solid ${alert.startsWith('✅') ? '#a9dfbf' : '#ffc107'}` }}>{alert}</div>}
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 16 }}>
+              <div>
+                <label style={lbl}>Date</label>
+                <input type="date" value={form.date} onChange={e => setForm(f => ({ ...f, date: e.target.value }))} style={inp} />
+              </div>
+              <div>
+                <label style={lbl}>Expense Type</label>
+                <select value={form.type} onChange={e => setForm(f => ({ ...f, type: e.target.value }))} style={inp}>
+                  {EXPENSE_TYPES.map(t => <option key={t.key} value={t.key}>{t.emoji} {t.key}</option>)}
+                </select>
+              </div>
+            </div>
+
+            <div style={{ marginBottom: 16 }}>
+              <label style={lbl}>Description <span style={{ color: '#bbb', fontWeight: 400 }}>(optional)</span></label>
+              <input value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+                placeholder="What was this expense for?" style={inp} />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 16 }}>
+              <div>
+                <label style={lbl}>Amount (₹)</label>
+                <input type="number" value={form.amount} onChange={e => setForm(f => ({ ...f, amount: e.target.value }))}
+                  placeholder="0.00" min="0" step="0.01" style={inp} />
+              </div>
+              <div>
+                <label style={lbl}>Paid By</label>
+                <select value={form.paidBy} onChange={e => setForm(f => ({ ...f, paidBy: e.target.value }))} style={inp}>
+                  {members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                </select>
+              </div>
+            </div>
+
+            <div style={{ marginBottom: 22 }}>
+              <label style={{ ...lbl, display: 'flex', justifyContent: 'space-between' }}>
+                <span>Split Among</span>
+                <span style={{ fontWeight: 400, color: '#bbb', fontSize: 12 }}>
+                  <button onClick={() => setForm(f => ({ ...f, splitAmong: members.map(m => m.id) }))}
+                    style={{ background: 'none', border: 'none', color: '#6c63ff', cursor: 'pointer', fontSize: 12, marginRight: 8 }}>All</button>
+                  <button onClick={() => setForm(f => ({ ...f, splitAmong: [] }))}
+                    style={{ background: 'none', border: 'none', color: '#e74c3c', cursor: 'pointer', fontSize: 12 }}>None</button>
+                </span>
+              </label>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {members.map((m, i) => {
+                  const selected = form.splitAmong.includes(m.id);
+                  return (
+                    <label key={m.id} onClick={() => toggle(m.id)}
+                      style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px', borderRadius: 24, cursor: 'pointer',
+                        background: selected ? memberColor(i) + '22' : '#f4f4f4',
+                        border: `2px solid ${selected ? memberColor(i) : 'transparent'}`,
+                        color: selected ? memberColor(i) : '#666', fontWeight: selected ? 700 : 500, fontSize: 14, transition: 'all .15s' }}>
+                      <Avatar name={m.name} color={memberColor(i)} size={22} />
+                      {m.name}
+                    </label>
+                  );
+                })}
+              </div>
+              {perPerson && (
+                <div style={{ marginTop: 10, fontSize: 13, color: '#6c63ff', fontWeight: 600 }}>
+                  Each pays: ₹{perPerson} ({form.splitAmong.length} {form.splitAmong.length === 1 ? 'person' : 'people'})
+                </div>
+              )}
+            </div>
+
+            <Btn onClick={handleSubmit} style={{ width: '100%', padding: 14, fontSize: 16 }}>Add Expense</Btn>
+          </Card>
+        </div>
+      );
+    }
+
+    const lbl = { display: 'block', marginBottom: 6, fontWeight: 600, color: '#444', fontSize: 13 };
+    const inp = { width: '100%', padding: '10px 12px', borderRadius: 9, border: '1.5px solid #e0e0e0', fontSize: 14, background: '#fafafa' };
+
+    // ── Dashboard Tab ──────────────────────────────────────────────────────
+    function DashboardTab({ expenses, members, onDelete, selMonth, selYear, setSelMonth, setSelYear, summary, settlements, monthExpenses }) {
+      const getMember = (id) => members.find(m => m.id === id);
+      const getMemberIdx = (id) => members.findIndex(m => m.id === id);
+
+      const totalThisMonth = monthExpenses.reduce((s, e) => s + e.amount, 0);
+      const totalAll       = expenses.reduce((s, e) => s + e.amount, 0);
+
+      return (
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24, flexWrap: 'wrap', gap: 12 }}>
+            <h2 style={{ fontSize: 22, fontWeight: 800 }}>📊 Dashboard</h2>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <select value={selMonth} onChange={e => setSelMonth(+e.target.value)}
+                style={{ padding: '8px 12px', borderRadius: 8, border: '1.5px solid #e0e0e0', fontSize: 13 }}>
+                {MONTHS.map((m, i) => <option key={i} value={i}>{m}</option>)}
+              </select>
+              <select value={selYear} onChange={e => setSelYear(+e.target.value)}
+                style={{ padding: '8px 12px', borderRadius: 8, border: '1.5px solid #e0e0e0', fontSize: 13 }}>
+                {[-2,-1,0,1,2].map(d => <option key={d} value={new Date().getFullYear()+d}>{new Date().getFullYear()+d}</option>)}
+              </select>
+            </div>
+          </div>
+
+          {/* Stat cards */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 14, marginBottom: 24 }}>
+            {[
+              { label: 'This Month', value: fmt(totalThisMonth), icon: '📅', color: '#6c63ff' },
+              { label: 'Total All Time', value: fmt(totalAll), icon: '💰', color: '#e91e8c' },
+              { label: 'Expenses This Month', value: monthExpenses.length, icon: '🧾', color: '#00bcd4' },
+              { label: 'Members', value: members.length, icon: '👥', color: '#ff9800' },
+            ].map(s => (
+              <Card key={s.label} style={{ padding: 18 }}>
+                <div style={{ fontSize: 26, marginBottom: 6 }}>{s.icon}</div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: s.color }}>{s.value}</div>
+                <div style={{ fontSize: 12, color: '#999', marginTop: 2 }}>{s.label}</div>
+              </Card>
+            ))}
+          </div>
+
+          {/* Member balance summary */}
+          {members.length > 0 && (
+            <Card style={{ marginBottom: 24 }}>
+              <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 16 }}>Balance Summary — {MONTHS[selMonth]} {selYear}</h3>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 12 }}>
+                {settlements.balances.map((b, i) => (
+                  <div key={b.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 14px', borderRadius: 10,
+                    background: b.balance >= 0 ? '#eafaf1' : '#fff0f0', border: `1.5px solid ${b.balance >= 0 ? '#a9dfbf' : '#f5c6cb'}` }}>
+                    <Avatar name={b.name} color={memberColor(i)} size={36} />
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontWeight: 600, fontSize: 14 }}>{b.name}</div>
+                      <div style={{ fontWeight: 700, fontSize: 15, color: b.balance >= 0 ? '#1e8449' : '#e74c3c' }}>
+                        {b.balance >= 0 ? '+' : ''}{fmt(b.balance)}
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 18 }}>{b.balance >= 0 ? '✅' : '🔴'}</div>
+                  </div>
+                ))}
+              </div>
+              {settlements.transactions.length > 0 && (
+                <div style={{ marginTop: 16 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: '#888', marginBottom: 10 }}>TO SETTLE:</div>
+                  {settlements.transactions.map((t, i) => (
+                    <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 14px', borderRadius: 9,
+                      background: '#fff8f0', border: '1px solid #ffe0b2', marginBottom: 8, fontWeight: 500, fontSize: 14 }}>
+                      <Avatar name={t.from.name} color={t.from.color} size={28} />
+                      <span style={{ color: '#e74c3c', fontWeight: 700 }}>{t.from.name}</span>
+                      <span style={{ color: '#888' }}>→ pays</span>
+                      <Avatar name={t.to.name} color={t.to.color} size={28} />
+                      <span style={{ color: '#1e8449', fontWeight: 700 }}>{t.to.name}</span>
+                      <span style={{ marginLeft: 'auto', fontWeight: 800, fontSize: 16 }}>{fmt(t.amount)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {settlements.transactions.length === 0 && monthExpenses.length > 0 && (
+                <div style={{ marginTop: 12, textAlign: 'center', color: '#1e8449', fontWeight: 600 }}>🎉 All settled up!</div>
+              )}
+            </Card>
+          )}
+
+          {/* Expense list */}
+          <Card>
+            <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 16 }}>
+              Expenses — {MONTHS[selMonth]} {selYear}
+              {monthExpenses.length > 0 && <span style={{ marginLeft: 8, fontSize: 12, color: '#999', fontWeight: 400 }}>{monthExpenses.length} entries</span>}
+            </h3>
+            {monthExpenses.length === 0 ? (
+              <EmptyState icon="🧾" text={`No expenses for ${MONTHS[selMonth]} ${selYear}`} />
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {[...monthExpenses].reverse().map(exp => {
+                  const payer = getMember(exp.paidBy);
+                  const payerIdx = getMemberIdx(exp.paidBy);
+                  const t = TYPE_MAP[exp.type] || { emoji: '📝' };
+                  return (
+                    <div key={exp.id} style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '13px 16px',
+                      borderRadius: 10, border: '1.5px solid #f0f0f0', background: '#fafafa', transition: 'all .15s' }}>
+                      <div style={{ width: 42, height: 42, borderRadius: 10, background: '#f0f0ff',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 22, flexShrink: 0 }}>
+                        {t.emoji}
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {exp.description || exp.type}
+                        </div>
+                        <div style={{ fontSize: 12, color: '#999', marginTop: 2 }}>
+                          {exp.date} · <span style={{ color: memberColor(payerIdx) }}>{payer?.name || '?'}</span> paid · split {exp.splitAmong.length} ways
+                        </div>
+                      </div>
+                      <div style={{ fontWeight: 800, fontSize: 17 }}>{fmt(exp.amount)}</div>
+                      <div style={{ fontSize: 12, color: '#aaa' }}>
+                        {fmt(exp.amount / exp.splitAmong.length)}/ea
+                      </div>
+                      <button onClick={() => onDelete(exp.id)}
+                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#e74c3c', fontSize: 18, padding: '4px 6px', borderRadius: 6 }}>
+                        🗑️
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+        </div>
+      );
+    }
+
+    // ── Monthly Report Tab ─────────────────────────────────────────────────
+    function ReportTab({ members, monthExpenses, summary, settlements, selMonth, selYear, setSelMonth, setSelYear }) {
+      const usedTypes = EXPENSE_TYPES.filter(t =>
+        members.some(m => (summary[m.id]?.byType[t.key] || 0) > 0)
+      );
+
+      const grandTotal = monthExpenses.reduce((s, e) => s + e.amount, 0);
+
+      return (
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 24, flexWrap: 'wrap' }}>
+            <h2 style={{ fontSize: 22, fontWeight: 800 }}>📈 Monthly Report</h2>
+            <select value={selMonth} onChange={e => setSelMonth(+e.target.value)}
+              style={{ padding: '8px 12px', borderRadius: 8, border: '1.5px solid #e0e0e0', fontSize: 13 }}>
+              {MONTHS.map((m, i) => <option key={i} value={i}>{m}</option>)}
+            </select>
+            <select value={selYear} onChange={e => setSelYear(+e.target.value)}
+              style={{ padding: '8px 12px', borderRadius: 8, border: '1.5px solid #e0e0e0', fontSize: 13 }}>
+              {[-2,-1,0,1,2].map(d => <option key={d} value={new Date().getFullYear()+d}>{new Date().getFullYear()+d}</option>)}
+            </select>
+            <span style={{ fontSize: 13, color: '#999' }}>{monthExpenses.length} expenses · {fmt(grandTotal)} total</span>
+          </div>
+
+          {members.length === 0 ? <EmptyState icon="👥" text="Add members to see the report." /> : (
+            <>
+              {/* Expense-type × Member breakdown */}
+              <Card style={{ marginBottom: 24, overflowX: 'auto' }}>
+                <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 16 }}>Expense Breakdown by Type & Member</h3>
+                {usedTypes.length === 0 ? (
+                  <EmptyState icon="📊" text={`No expenses for ${MONTHS[selMonth]} ${selYear}`} />
+                ) : (
+                  <table style={{ width: '100%', fontSize: 13 }}>
+                    <thead>
+                      <tr style={{ background: 'linear-gradient(135deg,#6c63ff,#a855f7)', color: '#fff' }}>
+                        <th style={{ padding: '12px 16px', textAlign: 'left', borderRadius: '8px 0 0 0' }}>Type</th>
+                        {members.map((m, i) => (
+                          <th key={m.id} style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <Avatar name={m.name} color='rgba(255,255,255,0.3)' size={20} />
+                              {m.name}
+                            </span>
+                          </th>
+                        ))}
+                        <th style={{ padding: '12px 16px', textAlign: 'right', borderRadius: '0 8px 0 0' }}>Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {usedTypes.map((t, idx) => {
+                        const rowTotal = members.reduce((s, m) => s + (summary[m.id]?.byType[t.key] || 0), 0);
+                        return (
+                          <tr key={t.key} style={{ background: idx % 2 === 0 ? '#fafbff' : '#fff', borderBottom: '1px solid #f0f0f0' }}>
+                            <td style={{ padding: '11px 16px', fontWeight: 600 }}>{t.emoji} {t.key}</td>
+                            {members.map(m => {
+                              const val = summary[m.id]?.byType[t.key] || 0;
+                              return (
+                                <td key={m.id} style={{ padding: '11px 14px', textAlign: 'right', color: val > 0 ? '#333' : '#ddd' }}>
+                                  {val > 0 ? fmt(val) : '—'}
+                                </td>
+                              );
+                            })}
+                            <td style={{ padding: '11px 16px', textAlign: 'right', fontWeight: 700 }}>{fmt(rowTotal)}</td>
+                          </tr>
+                        );
+                      })}
+
+                      {/* Total owed */}
+                      <tr style={{ background: '#fff0f0', fontWeight: 700, borderTop: '2px solid #f0e0e0' }}>
+                        <td style={{ padding: '13px 16px' }}>💳 Total Owed</td>
+                        {members.map(m => (
+                          <td key={m.id} style={{ padding: '13px 14px', textAlign: 'right', color: '#e74c3c' }}>
+                            {fmt(summary[m.id]?.owed || 0)}
+                          </td>
+                        ))}
+                        <td style={{ padding: '13px 16px', textAlign: 'right', color: '#e74c3c' }}>
+                          {fmt(members.reduce((s, m) => s + (summary[m.id]?.owed || 0), 0))}
+                        </td>
+                      </tr>
+
+                      {/* Total paid */}
+                      <tr style={{ background: '#eafaf1', fontWeight: 700 }}>
+                        <td style={{ padding: '13px 16px' }}>💰 Total Paid</td>
+                        {members.map(m => (
+                          <td key={m.id} style={{ padding: '13px 14px', textAlign: 'right', color: '#1e8449' }}>
+                            {fmt(summary[m.id]?.paid || 0)}
+                          </td>
+                        ))}
+                        <td style={{ padding: '13px 16px', textAlign: 'right', color: '#1e8449' }}>
+                          {fmt(members.reduce((s, m) => s + (summary[m.id]?.paid || 0), 0))}
+                        </td>
+                      </tr>
+
+                      {/* Balance */}
+                      <tr style={{ background: '#f5f0ff', fontWeight: 800, fontSize: 15 }}>
+                        <td style={{ padding: '13px 16px', borderRadius: '0 0 0 8px' }}>⚖️ Balance</td>
+                        {members.map(m => {
+                          const bal = (summary[m.id]?.paid || 0) - (summary[m.id]?.owed || 0);
+                          return (
+                            <td key={m.id} style={{ padding: '13px 14px', textAlign: 'right', color: bal >= 0 ? '#1e8449' : '#e74c3c' }}>
+                              {bal >= 0 ? '+' : ''}{fmt(bal)}
+                            </td>
+                          );
+                        })}
+                        <td style={{ padding: '13px 16px', textAlign: 'right', color: '#888', borderRadius: '0 0 8px 0' }}>—</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                )}
+              </Card>
+
+              {/* Daily detail table */}
+              {monthExpenses.length > 0 && (
+                <Card style={{ marginBottom: 24, overflowX: 'auto' }}>
+                  <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 16 }}>Date-wise Expense Detail</h3>
+                  <table style={{ width: '100%', fontSize: 13 }}>
+                    <thead>
+                      <tr style={{ background: '#f5f5f5' }}>
+                        <th style={{ padding: '10px 14px', textAlign: 'left', fontWeight: 600, color: '#555' }}>Date</th>
+                        <th style={{ padding: '10px 14px', textAlign: 'left', fontWeight: 600, color: '#555' }}>Type</th>
+                        <th style={{ padding: '10px 14px', textAlign: 'left', fontWeight: 600, color: '#555' }}>Description</th>
+                        <th style={{ padding: '10px 14px', textAlign: 'left', fontWeight: 600, color: '#555' }}>Paid By</th>
+                        <th style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 600, color: '#555' }}>Amount</th>
+                        {members.map(m => (
+                          <th key={m.id} style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 600, color: '#555', whiteSpace: 'nowrap' }}>
+                            {m.name}'s Share
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {monthExpenses.map((exp, idx) => {
+                        const share = exp.amount / exp.splitAmong.length;
+                        const payer = members.find(m => m.id === exp.paidBy);
+                        const payerIdx = members.findIndex(m => m.id === exp.paidBy);
+                        const t = TYPE_MAP[exp.type] || { emoji: '📝', key: exp.type };
+                        return (
+                          <tr key={exp.id} style={{ background: idx % 2 === 0 ? '#fafbff' : '#fff', borderBottom: '1px solid #f0f0f0' }}>
+                            <td style={{ padding: '10px 14px', color: '#555', whiteSpace: 'nowrap' }}>{exp.date}</td>
+                            <td style={{ padding: '10px 14px' }}>{t.emoji} {t.key}</td>
+                            <td style={{ padding: '10px 14px', color: '#777', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {exp.description || '—'}
+                            </td>
+                            <td style={{ padding: '10px 14px' }}>
+                              <span style={{ color: memberColor(payerIdx), fontWeight: 600 }}>{payer?.name || '?'}</span>
+                            </td>
+                            <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 700 }}>{fmt(exp.amount)}</td>
+                            {members.map((m, mi) => {
+                              const included = exp.splitAmong.includes(m.id);
+                              return (
+                                <td key={m.id} style={{ padding: '10px 14px', textAlign: 'right', color: included ? '#333' : '#ddd' }}>
+                                  {included ? fmt(share) : '—'}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                      {/* Footer row */}
+                      <tr style={{ background: '#f5f0ff', fontWeight: 800, borderTop: '2px solid #e0d0ff' }}>
+                        <td colSpan={4} style={{ padding: '12px 14px' }}>Month Total</td>
+                        <td style={{ padding: '12px 14px', textAlign: 'right' }}>{fmt(grandTotal)}</td>
+                        {members.map(m => (
+                          <td key={m.id} style={{ padding: '12px 14px', textAlign: 'right', color: '#6c63ff' }}>
+                            {fmt(summary[m.id]?.owed || 0)}
+                          </td>
+                        ))}
+                      </tr>
+                    </tbody>
+                  </table>
+                </Card>
+              )}
+
+              {/* Settlement */}
+              <Card>
+                <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 16 }}>💸 Settlement — {MONTHS[selMonth]} {selYear}</h3>
+                {settlements.transactions.length === 0 ? (
+                  <div style={{ textAlign: 'center', padding: 28, color: '#1e8449', fontWeight: 600 }}>
+                    {monthExpenses.length === 0 ? '📭 No expenses this month.' : '🎉 All settled up! No payments needed.'}
+                  </div>
+                ) : (
+                  <>
+                    <p style={{ color: '#777', fontSize: 13, marginBottom: 14 }}>
+                      To settle all balances for {MONTHS[selMonth]} {selYear}:
+                    </p>
+                    {settlements.transactions.map((t, i) => (
+                      <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '14px 18px',
+                        borderRadius: 10, background: 'linear-gradient(90deg,#fff5f5,#f5fff5)',
+                        border: '1.5px solid #ffe0b2', marginBottom: 10 }}>
+                        <Avatar name={t.from.name} color={t.from.color} size={36} />
+                        <div>
+                          <div style={{ fontWeight: 700, fontSize: 15, color: '#e74c3c' }}>{t.from.name}</div>
+                          <div style={{ fontSize: 11, color: '#aaa' }}>owes</div>
+                        </div>
+                        <div style={{ flex: 1, textAlign: 'center', color: '#bbb', fontSize: 20 }}>→</div>
+                        <div style={{ textAlign: 'right' }}>
+                          <div style={{ fontWeight: 700, fontSize: 15, color: '#1e8449' }}>{t.to.name}</div>
+                          <div style={{ fontSize: 11, color: '#aaa' }}>receives</div>
+                        </div>
+                        <Avatar name={t.to.name} color={t.to.color} size={36} />
+                        <div style={{ minWidth: 90, textAlign: 'right', fontSize: 20, fontWeight: 800 }}>
+                          {fmt(t.amount)}
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </Card>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    // ── Mount ──────────────────────────────────────────────────────────────
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
